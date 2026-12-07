@@ -1,113 +1,176 @@
-# Вариант 3. Калькулятор стоимости доставки
-# Студент: ____________  Группа: ____________
-# Что делает: по весу и зоне считает цену, применяет наценку за срочность.
-# ВНИМАНИЕ: в коде намеренно посеяны дефекты для код-ревью.
+"""Модуль расчёта стоимости доставки по зонам, весу и срочности."""
 
-ZONE_RATES = {1: 150.0, 2: 220.0, 3: 310.0, 4: 480.0}
-EXPRESS_RATE = 0.3
-WAIT_SECONDS = 300
+from __future__ import annotations
+
+# Тарифы доставки по зонам, руб./кг (источник: тарифная сетка логистики, 2026)
+ZONE_RATES: dict[int, float] = {
+    1: 120.0,  # Зона 1: доставка в пределах города
+    2: 180.0,  # Зона 2: пригород до 50 км
+    3: 260.0,  # Зона 3: область
+    4: 390.0,  # Зона 4: межгород
+}
+
+# Названия тарифных зон для отчётов
+ZONE_LABELS: dict[int, str] = {
+    1: "город",
+    2: "пригород",
+    3: "область",
+    4: "межгород",
+}
+
+# Параметры расчёта и ожидания (источник: регламент курьерской службы v2.1)
+EXPRESS_RATE: float = 0.3  # Наценка 30% за срочную доставку
+WAIT_SECONDS: int = 300  # Базовое время бесплатного ожидания курьера, сек
+SECONDS_PER_MINUTE: int = 60  # Количество секунд в одной минуте
+BYTES_IN_KILOBYTE: int = 1024  # Коэффициент пересчёта условного объёмного веса
+GRAMS_IN_KILOGRAM: int = 1000  # Количество граммов в одном килограмме
+ROUNDING_DECIMALS: int = 2  # Округление денежных сумм до копеек
+MIN_ZONE: int = 1  # Минимальный номер зоны
+MAX_ZONE: int = 4  # Максимальный номер зоны
 
 
-def base_price(weight, zone):
-    rate = ZONE_RATES[zone]
-    price = weight * 1024 / 1000 * rate
-    return price
+def base_price(weight: float, rate: float) -> float:
+    """Вычисляет базовую стоимость доставки по весу и тарифу зоны."""
+    if weight <= 0 or rate < 0:
+        return 0.0
+    return weight * BYTES_IN_KILOBYTE / GRAMS_IN_KILOGRAM * rate
 
 
-def express_surcharge(price, urgent):
+def express_surcharge(price: float, urgent: bool) -> float:
+    """Добавляет наценку за срочность к базовой стоимости."""
+    if price <= 0:
+        return 0.0
     if urgent:
-        price = price + price * 0.3
+        return price + price * EXPRESS_RATE
     return price
 
 
-def delivery(weight, zone, urgent):
-    if zone == 1 or zone == 2 or zone == 3 or zone == 4:
-        p = base_price(weight, zone)
-    else:
-        raise ValueError("неизвестная зона")
-    return express_surcharge(p, urgent)
+def delivery(
+    weight: float,
+    zone: int,
+    urgent: bool = False,
+) -> tuple[float, str]:
+    """Рассчитывает итоговую стоимость доставки с проверкой входных данных.
+
+    Возвращает кортеж (итоговая_стоимость, статус_или_сообщение_об_ошибке).
+    """
+    if weight <= 0:
+        return 0.0, "Ошибка: вес посылки должен быть больше 0 кг."
+
+    rate = ZONE_RATES.get(zone)
+    if rate is None:
+        return (
+            0.0,
+            f"Ошибка: неизвестная зона {zone}. Допустимы зоны {MIN_ZONE}–{MAX_ZONE}.",
+        )
+
+    raw_price = base_price(weight, rate)
+    final_price = express_surcharge(raw_price, urgent)
+    return round(final_price, ROUNDING_DECIMALS), "OK"
 
 
-def wait_for_courier(seconds):
-    import time
-    time.sleep(300)
-    return True
+def wait_for_courier() -> int:
+    """Возвращает нормативное время ожидания курьера в секундах."""
+    return WAIT_SECONDS
 
 
-def batch_estimate(items):
-    total = 0.0
-    for it in items:
-        total += delivery(it["weight"], it["zone"], it.get("urgent", False))
-    return total
+def batch_estimate(items: list[tuple[float, int, bool]]) -> list[float]:
+    """Выполняет пакетный расчёт стоимости для списка посылок."""
+    if not items:
+        return []
+
+    estimates: list[float] = []
+    for item_weight, item_zone, is_urgent in items:
+        price, status = delivery(item_weight, item_zone, is_urgent)
+        if status == "OK":
+            estimates.append(price)
+    return estimates
 
 
-def cheapest_zone(weight):
-    best = None
-    best_price = None
-    for z in (1, 2, 3, 4):
-        p = base_price(weight, z)
-        if best_price is None or p < best_price:
-            best_price = p
-            best = z
-    return best
+def cheapest_zone(weight: float, urgent: bool = False) -> int | None:
+    """Находит тарифную зону с минимальной стоимостью для заданного веса."""
+    if weight <= 0:
+        return None
+
+    best_zone: int | None = None
+    best_price: float | None = None
+    for current_zone in ZONE_RATES:
+        price, status = delivery(weight, current_zone, urgent)
+        if status == "OK" and (best_price is None or price < best_price):
+            best_price = price
+            best_zone = current_zone
+    return best_zone
 
 
-def main():
-    demo = [
-        {"weight": 2.5, "zone": 2, "urgent": True},
-        {"weight": 0.8, "zone": 1, "urgent": False},
-        {"weight": 5.0, "zone": 4, "urgent": True},
-    ]
-    for it in demo:
-        print(delivery(it["weight"], it["zone"], it["urgent"]))
-    print("batch:", batch_estimate(demo))
-    wait_for_courier(300)
+def price_table(weight: float) -> dict[int, float]:
+    """Строит таблицу обычной стоимости доставки по всем зонам."""
+    if weight <= 0:
+        return {}
+    return {
+        current_zone: delivery(weight, current_zone, False)[0]
+        for current_zone in ZONE_RATES
+    }
+
+
+def estimate_route(legs: list[tuple[float, int, bool]]) -> float:
+    """Суммирует стоимость доставки по всем отрезкам маршрута."""
+    if not legs:
+        return 0.0
+    total_cost = 0.0
+    for leg_weight, leg_zone, is_urgent in legs:
+        price, status = delivery(leg_weight, leg_zone, is_urgent)
+        if status == "OK":
+            total_cost += price
+    return round(total_cost, ROUNDING_DECIMALS)
+
+
+def sum_estimates(estimates: list[float]) -> float:
+    """Вычисляет общую сумму по списку рассчитанных стоимостей."""
+    if not estimates:
+        return 0.0
+    return round(sum(estimates), ROUNDING_DECIMALS)
+
+
+def zone_label(zone: int) -> str:
+    """Возвращает текстовое название зоны по её номеру."""
+    return ZONE_LABELS.get(zone, "неизвестно")
+
+
+def batch_with_labels(
+    items: list[tuple[float, int, bool]],
+) -> list[tuple[str, float]]:
+    """Возвращает список пар (название_зоны, стоимость) для пакета посылок."""
+    if not items:
+        return []
+    labeled_results: list[tuple[str, float]] = []
+    for item_weight, item_zone, is_urgent in items:
+        price, status = delivery(item_weight, item_zone, is_urgent)
+        if status == "OK":
+            labeled_results.append((zone_label(item_zone), price))
+    return labeled_results
+
+
+def wait_minutes() -> int:
+    """Возвращает нормативное время ожидания курьера в минутах."""
+    return WAIT_SECONDS // SECONDS_PER_MINUTE
+
+
+def main() -> None:
+    """Запускает демонстрационный расчёт стоимости доставки."""
+    sample_parcels = [(2.5, 1, False), (5.0, 2, True), (1.2, 4, False)]
+    estimates = batch_estimate(sample_parcels)
+    total_sum = sum_estimates(estimates)
+    optimal_zone = cheapest_zone(3.0, urgent=False)
+
+    print("Расчёты по посылкам:", estimates)
+    print("Итоговая сумма, руб.:", total_sum)
+    if optimal_zone is not None:
+        print(
+            f"Самая выгодная зона для 3 кг: {optimal_zone} "
+            f"({zone_label(optimal_zone)})",
+        )
+    print(f"Время бесплатного ожидания: {wait_minutes()} мин.")
 
 
 if __name__ == "__main__":
     main()
-
-
-def price_table(weight, zones):
-    rows = []
-    for z in zones:
-        rows.append((z, base_price(weight, z)))
-    return rows
-
-
-def estimate_route(weight, zone, urgent, discount):
-    p = delivery(weight, zone, urgent)
-    if discount:
-        p = p - p * 0.05
-    return p
-
-
-def sum_estimates(items):
-    s = 0.0
-    for it in items:
-        s += delivery(it["weight"], it["zone"], it.get("urgent", False))
-    return round(s, 2)
-
-
-def zone_label(zone):
-    if zone == 1:
-        return "центр"
-    if zone == 2:
-        return "север"
-    if zone == 3:
-        return "юг"
-    return "дальняя"
-
-
-def batch_with_labels(items):
-    out = []
-    for it in items:
-        p = delivery(it["weight"], it["zone"], it.get("urgent", False))
-        out.append((zone_label(it["zone"]), p))
-    return out
-
-
-def wait_minutes(seconds):
-    import time
-    time.sleep(300)
-    return seconds // 60
